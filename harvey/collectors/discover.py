@@ -1553,6 +1553,14 @@ PRESETS = {
                  "-site:prnewswire.com -site:businesswire.com -site:globenewswire.com"),
         "local": False,
     },
+    # Ultima SEO AI customers: agencies first, worldwide, each market searched
+    # in its own language (harvey/ultima/discovery.py builds the queries).
+    "ultima": {
+        "label": "Ultima SEO AI: agencies (international)",
+        "kinds": ("serp",),
+        "term": "{industry}",
+        "local": True,
+    },
 }
 FUNDING_LOOKBACK_DAYS = 548       # ~18 months: older raises aren't news
 
@@ -1607,6 +1615,9 @@ def build_queries(config, cities: list[str] | None = None,
     radius, not a place name. A ``preset`` (PRESETS) rewrites each industry
     into its search; a non-local one only uses cities you pass.
     """
+    if preset == "ultima":
+        from harvey.ultima.discovery import build_ultima_queries
+        return build_ultima_queries(config, cities=cities, depth=depth, limit=limit)
     icp = config.icp
     terms = list(icp.industries) or [config.product.name]
     spec = PRESETS.get(preset) if preset else None

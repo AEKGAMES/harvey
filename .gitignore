@@ -60,3 +60,6 @@ harvey.local.yaml
 # Backups and in-progress writes from `harvey train` hold the same config.
 harvey.local.yaml.*
 harvey.yaml.*
+
+# Archived trained skills (QRIBLY era), kept by `harvey project activate`
+skills/*.archive-*

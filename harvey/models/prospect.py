@@ -36,6 +36,9 @@ class Prospect(BaseModel):
     personalization_notes: str = ""
     # IANA time zone for the send window ("Europe/Oslo"), once known.
     timezone: str = ""
+    # Which product this row was prospected/written for (harvey.commercial).
+    # "" = the active project; "legacy" = before the commercial lock (QRIBLY era).
+    project: str = ""
     # legacy fields kept for backwards compat with existing code
     company: str = ""
     industry: str = ""

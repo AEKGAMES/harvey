@@ -697,13 +697,32 @@ class Brain:
         """Load a skill knowledge file from the skills/ directory."""
         skill_file = SKILLS_DIR / f"{skill_name}.md"
         try:
-            return read_user_text(skill_file)
+            text = read_user_text(skill_file)
         except FileNotFoundError:
-            logger.warning(f"Skill file not found: {skill_file}")
-            return ""
+            text = None
         except OSError as e:
             logger.error(f"Could not read skill file {skill_file}: {e}")
             return ""
+        if text is not None:
+            # Commercial lock: a skill still written for a blocked product
+            # (a product_knowledge.md trained on QRIBLY) never reaches a prompt.
+            from harvey.commercial import mentions_blocked
+            hit = mentions_blocked(text)
+            if not hit:
+                return text
+            logger.warning(f"Skill {skill_file.name} describes {hit.upper()} (blocked); not used.")
+            if skill_name == "product_knowledge":
+                from harvey.ultima.knowledge import load_product_knowledge
+                return load_product_knowledge()
+            return ""
+        if skill_name == "product_knowledge":
+            # No trained file: when selling Ultima SEO AI, its verified facts.
+            from harvey.ultima.knowledge import load_product_knowledge
+            text = load_product_knowledge()
+            if text:
+                return text
+        logger.warning(f"Skill file not found: {skill_file}")
+        return ""
 
     def load_skills_for_agent(self, agent_name: str) -> str:
         """Load all relevant skills for a specific sub-agent.

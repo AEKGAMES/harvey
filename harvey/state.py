@@ -519,6 +519,76 @@ MIGRATIONS: list[str] = [
     -- knows about the recipient. Empty until then.
     ALTER TABLE prospects ADD COLUMN timezone TEXT DEFAULT '';
     """,
+    # ── v15: commercial project lock + Ultima SEO AI prospecting ──
+    """
+    -- Which product a row belongs to (harvey/commercial.py). Everything that
+    -- existed before is tagged 'legacy' (the QRIBLY era): kept, readable,
+    -- never written to or sent again. Campaigns that name QRIBLY are tagged
+    -- 'qribly' outright.
+    ALTER TABLE companies ADD COLUMN project TEXT DEFAULT '';
+    ALTER TABLE prospects ADD COLUMN project TEXT DEFAULT '';
+    ALTER TABLE campaigns ADD COLUMN project TEXT DEFAULT '';
+    UPDATE companies SET project = 'legacy';
+    UPDATE prospects SET project = 'legacy';
+    UPDATE campaigns SET project = CASE
+        WHEN lower(COALESCE(name, '') || ' ' || COALESCE(sequence_json, '')) LIKE '%qribly%'
+        THEN 'qribly' ELSE 'legacy' END;
+    CREATE INDEX IF NOT EXISTS idx_companies_project ON companies(project);
+    CREATE INDEX IF NOT EXISTS idx_prospects_project ON prospects(project);
+
+    -- What Harvey concluded about a company before writing to it.
+    CREATE TABLE IF NOT EXISTS qualifications (
+        company_id TEXT PRIMARY KEY,
+        project TEXT DEFAULT '',
+        segment TEXT DEFAULT '',
+        language TEXT DEFAULT '',
+        country TEXT DEFAULT '',
+        score INTEGER DEFAULT 0,
+        offers_seo INTEGER DEFAULT 0,
+        disqualified INTEGER DEFAULT 0,
+        disqualify_reason TEXT DEFAULT '',
+        services_json TEXT DEFAULT '[]',
+        opportunities_json TEXT DEFAULT '[]',
+        reasons_json TEXT DEFAULT '[]',
+        decision_maker TEXT DEFAULT '',
+        decision_maker_title TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- The reasoning behind one drafted email: which angle, which language,
+    -- which tracked link. Lets reports say which messages work.
+    CREATE TABLE IF NOT EXISTS message_meta (
+        outbox_id TEXT PRIMARY KEY,
+        project TEXT DEFAULT '',
+        campaign_slug TEXT DEFAULT '',
+        segment TEXT DEFAULT '',
+        angle TEXT DEFAULT '',
+        language TEXT DEFAULT '',
+        score INTEGER DEFAULT 0,
+        link TEXT DEFAULT '',
+        analysis_json TEXT DEFAULT '{}',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Results Harvey can't see by itself (clicks, visits, sign-ups, paying
+    -- customers), imported from the site's analytics per UTM campaign/content.
+    CREATE TABLE IF NOT EXISTS campaign_results (
+        id TEXT PRIMARY KEY,
+        project TEXT DEFAULT '',
+        utm_campaign TEXT DEFAULT '',
+        utm_content TEXT DEFAULT '',
+        period TEXT DEFAULT '',
+        clicks INTEGER,
+        visits INTEGER,
+        signups INTEGER,
+        paid INTEGER,
+        source TEXT DEFAULT '',
+        imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_campaign_results
+        ON campaign_results(project, utm_campaign, utm_content, period);
+    """,
 ]
 
 BRAIN_PROVIDERS = ("claude", "codex")
@@ -540,7 +610,7 @@ _LAST_PROFILED = (
 # Column whitelists for dynamic UPDATEs (prevents SQL injection via kwargs).
 _CAMPAIGN_COLUMNS = frozenset({
     "name", "channel", "instantly_campaign_id",
-    "sequence_json", "prospect_ids_json", "status",
+    "sequence_json", "prospect_ids_json", "status", "project",
 })
 _CONVERSATION_COLUMNS = frozenset({
     "prospect_id", "campaign_id", "channel",
@@ -549,8 +619,12 @@ _CONVERSATION_COLUMNS = frozenset({
 
 
 class StateManager:
-    def __init__(self, db_path: str | None = None):
+    def __init__(self, db_path: str | None = None, project: str | None = None):
         self.db_path = db_path or str(DB_PATH)
+        # Every company, prospect and campaign this instance creates is tagged
+        # with it (harvey/commercial.py). Only one product may be sold.
+        from harvey.commercial import DEFAULT_ACTIVE_PROJECT
+        self.project = project or DEFAULT_ACTIVE_PROJECT
 
     @asynccontextmanager
     async def _connect(self):
@@ -614,8 +688,8 @@ class StateManager:
                    (id, name, domain, website, description, industry,
                     company_size, location, phone, source, source_url,
                     external_id, notes, tech_stack_json, signals_json,
-                    created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    created_at, updated_at, project)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     company.id, company.name, company.domain, company.website,
                     company.description, company.industry, company.company_size,
@@ -624,6 +698,7 @@ class StateManager:
                     json.dumps(company.tech_stack), json.dumps(company.signals),
                     company.created_at.isoformat(),
                     company.updated_at.isoformat(),
+                    company.project or self.project,
                 ),
             )
             await db.commit()
@@ -769,8 +844,8 @@ class StateManager:
                     email_status, phone, phone_verified, linkedin_url, title,
                     seniority, department, source, source_url, status, score,
                     personalization_notes, company, industry, company_size,
-                    created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    created_at, updated_at, project)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     prospect.id, prospect.company_id,
                     prospect.first_name, prospect.last_name,
@@ -785,6 +860,7 @@ class StateManager:
                     prospect.company, prospect.industry, prospect.company_size,
                     prospect.created_at.isoformat(),
                     prospect.updated_at.isoformat(),
+                    prospect.project or self.project,
                 ),
             )
             await db.commit()
@@ -1300,7 +1376,11 @@ class StateManager:
 
         A human's approval (dashboard or CLI): marked approved_by 'you', so
         the autopilot review (gate.autopilot_review) doesn't hold it again,
-        and any reason it was held is cleared."""
+        and any reason it was held is cleared.
+
+        Commercial lock first: anything queued for a blocked project is
+        cancelled (kept) before approving, so it can't be approved at all."""
+        await self.neutralize_blocked_projects(allowed=self.project)
         async with self._connect() as db:
             if item_id:
                 cursor = await db.execute(
@@ -2138,8 +2218,9 @@ class StateManager:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects p
                     WHERE status = 'new' AND email != ''
+                      AND COALESCE(project, '') IN ('', ?)
                       AND email_status IN ({marks}) AND NOT {_company_answered('p')}""",
-                WRITABLE_EMAIL_STATUSES,
+                (self.project, *WRITABLE_EMAIL_STATUSES),
             ) as cursor:
                 return (await cursor.fetchone())[0]
 
@@ -2276,13 +2357,14 @@ class StateManager:
             await db.execute(
                 """INSERT INTO campaigns
                    (id, name, channel, instantly_campaign_id, sequence_json,
-                    prospect_ids_json, status, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    prospect_ids_json, status, created_at, project)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     campaign.id, campaign.name, campaign.channel,
                     campaign.instantly_campaign_id, campaign.sequence_json(),
                     json.dumps(campaign.prospect_ids), campaign.status,
                     campaign.created_at.isoformat(),
+                    campaign.project or self.project,
                 ),
             )
             await db.commit()
@@ -2595,6 +2677,273 @@ class StateManager:
         return totals
 
     # ── Summary for Decision Making ──
+
+    # ── Commercial project lock (harvey/commercial.py) ──
+
+    async def project_of_outbox_item(self, item: dict) -> str:
+        """The project an outbox row sells: its campaign's, else (a reply)
+        the conversation's campaign's, else its prospect's. "" = untagged."""
+        async with self._connect() as db:
+            for sql, arg in (
+                ("SELECT project FROM campaigns WHERE id = ?", item.get("campaign_id")),
+                ("SELECT c.project FROM conversations v JOIN campaigns c ON c.id = v.campaign_id "
+                 "WHERE v.id = ?", item.get("conversation_id")),
+                ("SELECT project FROM prospects WHERE id = ?", item.get("prospect_id")),
+            ):
+                if not arg:
+                    continue
+                async with db.execute(sql, (arg,)) as cur:
+                    row = await cur.fetchone()
+                if row and (row[0] or ""):
+                    return row[0]
+        return ""
+
+    async def neutralize_blocked_projects(
+        self, allowed: str, reason_prefix: str = "project_blocked",
+        archived_status: str = "archived",
+    ) -> dict:
+        """Cancel live outbox rows and archive live campaigns of every project
+        other than ``allowed``. Nothing is deleted. Returns counts, and the
+        Instantly ids of archived campaigns (to pause them there)."""
+        ok = ("", allowed or "")
+        async with self._connect() as db:
+            async with db.execute(
+                "SELECT id, project, instantly_campaign_id FROM campaigns "
+                "WHERE status IN ('draft', 'active') AND COALESCE(project, '') NOT IN (?, ?)",
+                ok,
+            ) as cur:
+                campaigns = await cur.fetchall()
+            for cid, project, _ in campaigns:
+                await db.execute("UPDATE campaigns SET status = ? WHERE id = ?",
+                                 (archived_status, cid))
+            async with db.execute(
+                """SELECT o.id, COALESCE(NULLIF(c.project, ''), NULLIF(vc.project, ''),
+                                         NULLIF(p.project, ''), '') AS project
+                   FROM outbox o
+                   LEFT JOIN campaigns c ON c.id = o.campaign_id AND o.campaign_id != ''
+                   LEFT JOIN conversations v ON v.id = o.conversation_id AND o.conversation_id != ''
+                   LEFT JOIN campaigns vc ON vc.id = v.campaign_id
+                   LEFT JOIN prospects p ON p.id = o.prospect_id
+                   WHERE o.status IN ('pending_review', 'approved')"""
+            ) as cur:
+                rows = await cur.fetchall()
+            cancelled = 0
+            for item_id, project in rows:
+                if project in ok:
+                    continue
+                await db.execute(
+                    "UPDATE outbox SET status = 'cancelled', error = ?, updated_at = ? WHERE id = ?",
+                    (f"{reason_prefix}: {project} (kept for reference, never sent)",
+                     _utcnow().isoformat(), item_id))
+                cancelled += 1
+            await db.commit()
+        return {
+            "campaigns_archived": len(campaigns),
+            "outbox_cancelled": cancelled,
+            "instantly_ids": [r[2] for r in campaigns if r[2]],
+        }
+
+    async def project_counts(self) -> dict:
+        """{table: {project: rows}} — what each product's archive holds."""
+        out: dict = {}
+        async with self._connect() as db:
+            for table in ("companies", "prospects", "campaigns"):
+                async with db.execute(
+                    f"SELECT COALESCE(NULLIF(project, ''), ?), COUNT(*) FROM {table} GROUP BY 1",
+                    (self.project,),
+                ) as cur:
+                    out[table] = {k: n for k, n in await cur.fetchall()}
+            async with db.execute(
+                """SELECT COALESCE(NULLIF(c.project, ''), NULLIF(p.project, ''), ?), o.status, COUNT(*)
+                   FROM outbox o LEFT JOIN campaigns c ON c.id = o.campaign_id
+                   LEFT JOIN prospects p ON p.id = o.prospect_id GROUP BY 1, 2""",
+                (self.project,),
+            ) as cur:
+                outbox: dict = {}
+                for project, status, n in await cur.fetchall():
+                    outbox.setdefault(project, {})[status] = n
+                out["outbox"] = outbox
+        return out
+
+    # ── Ultima SEO AI: qualification, message metadata, results ──
+
+    async def has_first_email(self, prospect_id: str) -> bool:
+        """Any first cold email ever queued for this person, in any campaign
+        and any status (sent, cancelled, rejected included): never a second."""
+        async with self._connect() as db:
+            async with db.execute(
+                "SELECT 1 FROM outbox WHERE prospect_id = ? AND kind = 'sequence' AND step = 1 LIMIT 1",
+                (prospect_id,),
+            ) as cur:
+                return await cur.fetchone() is not None
+
+    async def save_qualification(self, company_id: str, q: dict):
+        now = _utcnow().isoformat()
+        async with self._connect() as db:
+            await db.execute(
+                """INSERT INTO qualifications
+                   (company_id, project, segment, language, country, score, offers_seo,
+                    disqualified, disqualify_reason, services_json, opportunities_json,
+                    reasons_json, decision_maker, decision_maker_title, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(company_id) DO UPDATE SET
+                     project = excluded.project, segment = excluded.segment,
+                     language = excluded.language, country = excluded.country,
+                     score = excluded.score, offers_seo = excluded.offers_seo,
+                     disqualified = excluded.disqualified,
+                     disqualify_reason = excluded.disqualify_reason,
+                     services_json = excluded.services_json,
+                     opportunities_json = excluded.opportunities_json,
+                     reasons_json = excluded.reasons_json,
+                     decision_maker = excluded.decision_maker,
+                     decision_maker_title = excluded.decision_maker_title,
+                     updated_at = excluded.updated_at""",
+                (company_id, q.get("project") or self.project, q.get("segment", ""),
+                 q.get("language", ""), q.get("country", ""), int(q.get("score", 0)),
+                 int(bool(q.get("offers_seo"))), int(bool(q.get("disqualified"))),
+                 q.get("disqualify_reason", ""), json.dumps(q.get("services", [])),
+                 json.dumps(q.get("opportunities", [])), json.dumps(q.get("reasons", [])),
+                 q.get("decision_maker", ""), q.get("decision_maker_title", ""), now, now),
+            )
+            await db.commit()
+
+    async def get_qualification(self, company_id: str) -> dict | None:
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT * FROM qualifications WHERE company_id = ?", (company_id,)
+            ) as cur:
+                row = await cur.fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        for col in ("services", "opportunities", "reasons"):
+            try:
+                d[col] = json.loads(d.pop(col + "_json") or "[]")
+            except (json.JSONDecodeError, TypeError):
+                d[col] = []
+        d["offers_seo"] = bool(d["offers_seo"])
+        d["disqualified"] = bool(d["disqualified"])
+        return d
+
+    async def companies_to_qualify(self, limit: int = 50) -> list[Company]:
+        """Active-project companies with no qualification yet."""
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                """SELECT c.* FROM companies c
+                   LEFT JOIN qualifications q ON q.company_id = c.id
+                   WHERE q.company_id IS NULL AND COALESCE(NULLIF(c.project, ''), ?) = ?
+                   ORDER BY c.created_at LIMIT ?""",
+                (self.project, self.project, limit),
+            ) as cur:
+                return [self._company_from_row(r) for r in await cur.fetchall()]
+
+    async def add_message_meta(self, outbox_id: str, meta: dict):
+        async with self._connect() as db:
+            await db.execute(
+                """INSERT OR REPLACE INTO message_meta
+                   (outbox_id, project, campaign_slug, segment, angle, language, score,
+                    link, analysis_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (outbox_id, meta.get("project") or self.project, meta.get("campaign_slug", ""),
+                 meta.get("segment", ""), meta.get("angle", ""), meta.get("language", ""),
+                 int(meta.get("score", 0) or 0), meta.get("link", ""),
+                 json.dumps(meta.get("analysis", {}), ensure_ascii=False)),
+            )
+            await db.commit()
+
+    async def get_message_meta(self, outbox_id: str) -> dict | None:
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT * FROM message_meta WHERE outbox_id = ?", (outbox_id,)
+            ) as cur:
+                row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def upsert_campaign_result(self, row: dict) -> None:
+        def _int(v):
+            if v in (None, ""):
+                return None
+            return int(float(v))
+        async with self._connect() as db:
+            await db.execute(
+                """INSERT INTO campaign_results
+                   (id, project, utm_campaign, utm_content, period, clicks, visits,
+                    signups, paid, source)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(project, utm_campaign, utm_content, period) DO UPDATE SET
+                     clicks = excluded.clicks, visits = excluded.visits,
+                     signups = excluded.signups, paid = excluded.paid,
+                     source = excluded.source, imported_at = CURRENT_TIMESTAMP""",
+                (_new_id(), row.get("project") or self.project,
+                 (row.get("utm_campaign") or "").strip(), (row.get("utm_content") or "").strip(),
+                 (row.get("period") or "").strip(), _int(row.get("clicks")),
+                 _int(row.get("visits")), _int(row.get("signups")), _int(row.get("paid")),
+                 row.get("source", "")),
+            )
+            await db.commit()
+
+    async def funnel_rows(self, project: str) -> dict:
+        """Raw counts for harvey/ultima/funnel.py. Only rows of ``project``."""
+        q = {}
+        async with self._connect() as db:
+            async def one(sql, *args):
+                async with db.execute(sql, args) as cur:
+                    row = await cur.fetchone()
+                return (row[0] or 0) if row else 0
+
+            async def rows(sql, *args):
+                async with db.execute(sql, args) as cur:
+                    return await cur.fetchall()
+
+            p = project
+            q["companies"] = await one(
+                "SELECT COUNT(*) FROM companies WHERE COALESCE(NULLIF(project,''),?)=?", self.project, p)
+            q["qualified"] = await one(
+                "SELECT COUNT(*) FROM qualifications WHERE project=? AND disqualified=0", p)
+            q["disqualified"] = await one(
+                "SELECT COUNT(*) FROM qualifications WHERE project=? AND disqualified=1", p)
+            q["assessed"] = await one("SELECT COUNT(*) FROM qualifications WHERE project=?", p)
+            q["contacts"] = await one(
+                "SELECT COUNT(*) FROM prospects WHERE COALESCE(NULLIF(project,''),?)=? AND email!=''",
+                self.project, p)
+            q["verified"] = await one(
+                "SELECT COUNT(*) FROM prospects WHERE COALESCE(NULLIF(project,''),?)=? "
+                "AND email_status='verified'", self.project, p)
+            q["risky"] = await one(
+                "SELECT COUNT(*) FROM prospects WHERE COALESCE(NULLIF(project,''),?)=? "
+                "AND email_status='risky'", self.project, p)
+            q["opted_out"] = await one(
+                "SELECT COUNT(*) FROM prospects WHERE COALESCE(NULLIF(project,''),?)=? "
+                "AND status='opted_out'", self.project, p)
+            base = ("FROM outbox o JOIN message_meta m ON m.outbox_id = o.id "
+                    "WHERE m.project = ? AND o.kind = 'sequence' AND o.step = 1")
+            q["drafted"] = await one(f"SELECT COUNT(*) {base}", p)
+            q["approved"] = await one(
+                f"SELECT COUNT(*) {base} AND (o.status IN ('approved','sending','sent') "
+                "OR o.approved_by != '')", p)
+            q["sent"] = await one(f"SELECT COUNT(*) {base} AND o.status='sent'", p)
+            # A bounce marks the address invalid (Handler._handle_bounce).
+            q["bounced_prospects"] = await one(
+                f"SELECT COUNT(*) {base} AND o.status='sent' AND EXISTS (SELECT 1 FROM prospects x "
+                "WHERE x.id=o.prospect_id AND x.email_status='invalid')", p)
+            q["replied"] = await one(
+                "SELECT COUNT(DISTINCT o.prospect_id) FROM outbox o JOIN message_meta m "
+                "ON m.outbox_id=o.id JOIN prospects p ON p.id=o.prospect_id WHERE m.project=? "
+                "AND o.status='sent' AND p.status IN ('replied','meeting','closed','opted_out')", p)
+            q["by_message"] = [dict(zip(("utm_campaign", "segment", "angle", "language",
+                                          "drafted", "sent"), r)) for r in await rows(
+                "SELECT m.campaign_slug, m.segment, m.angle, m.language, COUNT(*), "
+                "SUM(CASE WHEN o.status='sent' THEN 1 ELSE 0 END) "
+                "FROM outbox o JOIN message_meta m ON m.outbox_id=o.id "
+                "WHERE m.project=? GROUP BY 1,2,3,4", p)]
+            q["results"] = [dict(zip(("utm_campaign", "utm_content", "period", "clicks",
+                                       "visits", "signups", "paid"), r)) for r in await rows(
+                "SELECT utm_campaign, utm_content, period, clicks, visits, signups, paid "
+                "FROM campaign_results WHERE project=?", p)]
+        return q
 
     async def get_state_summary(self) -> dict:
         prospect_counts = await self.count_prospects_by_status()

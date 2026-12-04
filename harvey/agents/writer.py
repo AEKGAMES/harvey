@@ -15,6 +15,8 @@ import re
 from datetime import datetime, timezone
 
 from harvey.brain import Brain
+from harvey.commercial import config_problem, row_allowed
+from harvey.ultima import is_ultima
 from harvey.config import HarveyConfig
 from harvey.humanize import humanize, humanizer_enabled
 from harvey.integrations.mail_provider import NATIVE_PROVIDERS
@@ -83,10 +85,27 @@ class Writer:
             p for p in prospects_with_email
             if not await self.state.colleague_who_replied(p.id)
         ]
+        # Commercial lock: never write for a prospect found for a blocked
+        # project (QRIBLY) or before the lock existed; they stay archived.
+        prospects_with_email = [
+            p for p in prospects_with_email
+            if row_allowed(getattr(p, "project", ""), self.config)
+        ]
         if not prospects_with_email:
             logger.info(
                 "Writer: No prospects with deliverable (verified/risky) emails yet."
             )
+            return
+
+        problem = config_problem(self.config)
+        if problem:
+            logger.error(f"Writer: refusing to write: {problem}")
+            return
+
+        if is_ultima(self.config) and self.is_native:
+            from harvey.ultima.writer import UltimaWriter
+            result = await UltimaWriter(self).run(prospects_with_email[:NATIVE_BATCH_CAP * 2])
+            logger.info(f"Writer: Ultima SEO AI — {result}")
             return
 
         # Batch prospects into campaign groups (by industry/title for relevance)

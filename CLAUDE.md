@@ -352,3 +352,17 @@ harvey trulyinbox [connect|other]  # Warmup service: connect TrulyInbox, or reco
 - **Codex calls fail** (`brain.provider: codex`): the log line says why — `codex login` with ChatGPT (also when the login "has expired or is due for renewal": Harvey never renews it), install the supported Codex version (`harvey status --check` shows what's wrong without a model call; while Codex is unusable Harvey pauses whole cycles on purpose), pick a `brain.model` without code mode, or remove whatever Codex config layer is forcing tools/hooks/MCP back on. Never weaken Harvey's isolation checks to get past it.
 - **Instantly API 401**: Wrong API key or needs the Growth plan for API access
 - **Google search rate limiting**: Harvey automatically falls back to DuckDuckGo and Bing. For reliable search, add a Serper API key ($5/mo).
+
+---
+
+## Commercial lock — Ultima SEO AI only (this fork)
+
+This fork sells **Ultima SEO AI** and nothing else. QRIBLY is permanently blocked
+(`harvey/commercial.py`): never re-enable it, never train on it, never write or
+send for `legacy`/`qribly` rows. Their data is archived, not deleted — keep it.
+Switch a config with `harvey project activate ultima_seo_ai`; inspect with
+`harvey project status`. Product facts: `harvey/ultima_seo_ai_product_knowledge.md`
+(never present a feature listed there as "NOT available"). Ultima flow:
+`harvey discover --preset ultima` → `harvey qualify` → Writer (one personal email,
+tracked UTM link, Outbox approval) → `harvey funnel`. Keep `require_approval: true`.
+Full audit: `docs/ULTIMA_HARVEY_AUDIT.md`.

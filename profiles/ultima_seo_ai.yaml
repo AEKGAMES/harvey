@@ -1,0 +1,88 @@
+# Ultima SEO AI — Harvey commercial profile.
+#
+# Applied by `harvey project activate ultima_seo_ai`, which merges it into
+# harvey.local.yaml (or harvey.yaml) and keeps your mail settings (provider,
+# SMTP, limits, warmup, approval), your persona's name/email and compliance
+# footer exactly as they are. The previous file is kept as a backup.
+#
+# Every product fact below comes from harvey/ultima_seo_ai_product_knowledge.md
+# (verified against the app's code). Change prices in both places together.
+
+product:
+  name: "Ultima SEO AI"
+  description: >-
+    Web platform that audits a site, turns the findings into an SEO task list,
+    builds an editorial plan, drafts SEO articles that are approved before
+    anything is published, and publishes to WordPress/WooCommerce or any site
+    by webhook — for one site or up to 25 client sites grouped by client.
+  pricing: "Starter $19/mo (2 sites) · Pro $45 (5) · Business $129 (10) · Agency $249 (25); 3-day free trial"
+  key_benefits:
+    - "Audit, task list, editorial plan, approved article drafts and publishing in one place"
+    - "Nothing is published without approval; bylines and AI-assisted note configurable"
+    - "White-label PDF reports on every plan"
+    - "Multi-site overview and sites grouped by client for agencies (Business/Agency plans)"
+    - "Reads your own Google Search Console; automatic refreshes of articles losing ground (Pro+)"
+  objection_responses:
+    "already use semrush or ahrefs": "Keep them for research data. Ultima is the production side: plan, approved drafts, publishing and client reports, from your own Search Console."
+    "ai content hurts seo": "Nothing publishes without your approval; it drafts, your team edits and decides."
+    "too expensive": "Starter is $19 a month for 2 sites, and there's a 3-day free trial."
+    "we use shopify or webflow": "Publishing to Shopify and Webflow isn't available yet. Audit, plan and drafts work; a custom site can receive articles by webhook."
+  offer:
+    primary: "Monthly subscription from $19 (Starter) to $249 (Agency, 25 sites)"
+    entry: "3-day free trial at sign-up"
+    goal: "start_trial"
+    booking_method: "calendar_link"
+    booking_url: ""
+    meeting_duration: "15 minutes"
+    meeting_owner: ""
+
+icp:
+  industries:
+    - "SEO agency"
+    - "digital marketing agency"
+    - "web design agency"
+    - "communication agency"
+    - "SEO consultant"
+  company_size: "1-50 employees"
+  titles:
+    - "Founder"
+    - "CEO"
+    - "Managing Director"
+    - "Head of SEO"
+    - "SEO Director"
+    - "Agency Owner"
+  geography:
+    - "New York, NY"
+    - "London, United Kingdom"
+    - "Toronto, Canada"
+    - "Sydney, Australia"
+    - "Paris, France"
+    - "Lyon, France"
+    - "Bruxelles, Belgique"
+    - "Genève, Suisse"
+    - "Montréal, Canada"
+    - "Casablanca, Maroc"
+  hiring_signals:
+    - "SEO specialist"
+    - "content writer"
+    - "SEO manager"
+  keyword_variants:
+    "SEO agency": ["agence SEO"]
+    "digital marketing agency": ["agence marketing digital"]
+
+commercial:
+  active_project: "ultima_seo_ai"
+  blocked_projects: ["qribly"]
+  ultima:
+    site_url: "https://www.ultimaseoai.com/en/"
+    localized_urls:
+      fr: "https://www.ultimaseoai.com/fr/"
+    utm_source: "harvey"
+    utm_medium: "email"
+    min_qualification_score: 45
+    discovery_phase: 1
+
+# Merged into channels.email (nothing else there is touched):
+link_domains:
+  - "ultimaseoai.com"
+  - "www.ultimaseoai.com"

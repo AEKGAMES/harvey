@@ -596,6 +596,31 @@ class WriterConfig(BaseModel):
     humanizer: bool = False
 
 
+class UltimaConfig(BaseModel):
+    """Ultima SEO AI prospecting settings (only read when it's the active project)."""
+    # Base link of every email. One tracked link per message:
+    # ?utm_source=harvey&utm_medium=email&utm_campaign=<campaign>&utm_content=<angle>
+    site_url: str = "https://www.ultimaseoai.com/en/"
+    # Language -> site URL for prospects who read another language.
+    localized_urls: dict[str, str] = {"fr": "https://www.ultimaseoai.com/fr/"}
+    utm_source: str = "harvey"
+    utm_medium: str = "email"
+    # Prospects scoring below this are not written to (0-100).
+    min_qualification_score: int = 45
+    # Discovery phase: 1 = agencies only, 2 = + SEO freelancers/consultants,
+    # 3 = + SMBs and multi-site businesses.
+    discovery_phase: int = 1
+
+
+class CommercialConfig(BaseModel):
+    """Which product Harvey may sell. See harvey/commercial.py."""
+    active_project: str = "ultima_seo_ai"
+    # QRIBLY is always blocked (harvey.commercial.PERMANENTLY_BLOCKED);
+    # anything listed here is blocked too.
+    blocked_projects: list[str] = ["qribly"]
+    ultima: UltimaConfig = UltimaConfig()
+
+
 class HarveyConfig(BaseModel):
     persona: PersonaConfig
     product: ProductConfig
@@ -605,6 +630,7 @@ class HarveyConfig(BaseModel):
     brain: BrainConfig = BrainConfig()
     compliance: ComplianceConfig = ComplianceConfig()
     writer: WriterConfig = WriterConfig()
+    commercial: CommercialConfig = CommercialConfig()
     # The file it was loaded from, so a running Harvey can re-read the
     # sending mode from that same file (refresh_sending_mode).
     _source_path: str | None = PrivateAttr(default=None)

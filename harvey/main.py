@@ -278,6 +278,20 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
     await state.init_db()
     logger.info("Database initialized.")
 
+    # Commercial lock (harvey/commercial.py): one product only. A config still
+    # selling a blocked product (QRIBLY) doesn't start at all, and whatever an
+    # archived project left in the outbox is cancelled (kept, never sent).
+    from harvey.commercial import active_project, config_problem, neutralize
+    lock_problem = config_problem(config)
+    if lock_problem:
+        logger.error("=" * 60)
+        logger.error(f"Harvey refuses to run: {lock_problem}")
+        logger.error("=" * 60)
+        await neutralize(state, config)
+        return
+    state.project = active_project(config)
+    logger.info(f"Commercial project: {state.project} (the only product Harvey may sell).")
+
     # Import agents here to avoid circular imports
     from harvey.agents.scout import Scout
     from harvey.agents.writer import Writer
@@ -300,6 +314,10 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             # 0. Approval or autopilot, as the config file says now: the
             # dashboard can switch it while Harvey runs.
             await sync_sending_mode(config, state)
+            # Every cycle: nothing queued for a blocked project may survive,
+            # whatever restored it (an old backup, a manual edit, an import).
+            await neutralize(state, config,
+                             provider=None if sender.is_native else getattr(sender, "instantly", None))
 
             # 1. Check quiet hours. With send windows in recipients' own time
             # zones, quiet hours only stop prospecting and writing: a cycle
@@ -418,6 +436,13 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
             # turns a name and a domain into something worth writing about.
             if summary.get("unprofiled", 0):
                 tasks.append(("profile", run_profile_stage(state, limit=25, config=config)))
+
+            # Ultima SEO AI: qualify newly found companies (one homepage read
+            # each, no model call) so the Writer only spends Claude on fits.
+            from harvey.ultima import is_ultima
+            if is_ultima(config) and not send_only:
+                from harvey.ultima.qualify import qualify_companies
+                tasks.append(("qualify", qualify_companies(state, config, limit=15)))
 
             outcomes = await _run_agents(tasks)
 

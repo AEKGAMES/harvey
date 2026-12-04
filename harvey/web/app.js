@@ -86,11 +86,13 @@ const STATUS = {
   write_failed:   ["Couldn't write", 'bad'],
   queued:         ['Queued', 'active'],
   opted_out:      ['Opted out', 'bad'],
+  disqualified:   ['Not a fit (Ultima)', 'idle'],
   // campaigns
   draft:          ['Draft', 'waiting'],
   active:         ['Active', 'good'],
   completed:      ['Completed', 'idle'],
   paused:         ['Paused', 'bad'],
+  archived:       ['Archived (old project)', 'idle'],
   // conversations
   open:           ['Open', 'active'],
   closed:         ['Closed', 'idle'],

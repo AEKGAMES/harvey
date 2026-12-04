@@ -22,6 +22,7 @@ from harvey.config import (
     HarveyConfig, EnvConfig, cold_daily_cap, compliance_footer_lines, compliance_notice,
     compliance_of, live_do_not_contact, operator_timezone, send_window_of,
 )
+from harvey.commercial import BLOCKED_REASON, mentions_blocked, row_allowed
 from harvey.gate import autopilot_review, do_not_contact_match, pre_send_check
 from harvey.send_window import in_window, next_send_time, recipient_country, recipient_zone
 from harvey.integrations.instantly import InstantlyClient
@@ -323,6 +324,10 @@ class Sender:
 
     async def _deploy_campaign(self, campaign):
         """Deploy a single campaign to Instantly. Idempotent: safe to retry."""
+        if not row_allowed(getattr(campaign, "project", ""), self.config):
+            await self.state.update_campaign(campaign.id, status="archived")
+            logger.warning(f"Sender: '{campaign.name}' belongs to a blocked project; archived, not deployed.")
+            return
         # Instantly owns campaign scheduling and has no per-message outbox
         # approval here. Fail closed rather than silently bypass the setting,
         # including retries of an already-created remote campaign.
@@ -596,6 +601,10 @@ class Sender:
 
     async def _stage_campaign_native(self, campaign):
         """Render + schedule a draft campaign's emails into the outbox."""
+        if not row_allowed(getattr(campaign, "project", ""), self.config):
+            await self.state.update_campaign(campaign.id, status="archived")
+            logger.warning(f"Sender: '{campaign.name}' belongs to a blocked project; archived, not staged.")
+            return
         if not self._validate_sequence(campaign):
             await self.state.update_campaign(campaign.id, status="failed")
             return
@@ -758,6 +767,14 @@ class Sender:
         await sync_sending_mode(self.config, self.state)   # "Turn off autopilot" counts at once
         if prospect is None:
             return "failed", "prospect missing"
+        # Commercial lock: only the active product is ever sent. An email
+        # queued for QRIBLY (or before the lock existed) is cancelled, kept.
+        project = await self.state.project_of_outbox_item(item)
+        if not row_allowed(project, self.config):
+            return "cancelled", f"{BLOCKED_REASON}: {project or 'unknown'} (kept, never sent)"
+        named = mentions_blocked(f"{item.get('subject', '')} {item.get('body', '')}", self.config)
+        if named:
+            return "cancelled", f"{BLOCKED_REASON}: the email names {named.upper()}"
         if item["kind"] == "sequence":
             # Stop-on-reply / opt-out: never continue a sequence after contact.
             if prospect.status in STOP_STATUSES:
