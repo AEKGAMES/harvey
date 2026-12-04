@@ -145,6 +145,13 @@ def cmd_train(args):
         print("  max_pages must be at least 1.")
         sys.exit(2)
 
+    from harvey.commercial import mentions_blocked
+    if mentions_blocked(url):
+        print(f"  Harvey refuses to train on {url}: {mentions_blocked(url).upper()} is no "
+              "longer an active product. Only Ultima SEO AI is sold "
+              "(harvey project activate ultima_seo_ai).")
+        sys.exit(2)
+
     from pydantic import ValidationError
     from harvey.config import BrainConfig, ConfigError, load_brain_config
 
@@ -601,7 +608,12 @@ def cmd_discover(args):
             raise SystemExit(1)
 
         config = load_config()
-        state = StateManager()
+        from harvey.commercial import active_project, refuse_if_blocked
+        refusal = refuse_if_blocked(config, "discover prospects")
+        if refusal:
+            print(f"\n  {refusal}\n")
+            sys.exit(2)
+        state = StateManager(project=active_project(config))
         await state.init_db()
 
         # Semicolons, not commas: "Denver, CO" is one city, not two.
@@ -942,6 +954,103 @@ def cmd_sending(args):
     asyncio.run(_run())
 
 
+def cmd_project(args):
+    """The commercial lock: which product Harvey sells, and the archives."""
+    from harvey.commercial import (PROJECT_LABELS, active_project, config_problem,
+                                   neutralize)
+    from harvey.state import StateManager
+
+    if args.project_action == "activate":
+        if args.name != "ultima_seo_ai":
+            print(f"\n  Only ultima_seo_ai can be activated (asked: {args.name}).\n")
+            sys.exit(2)
+        from harvey.ultima.activate import activate
+        report = activate(dry_run=args.dry_run)
+        print(f"\n  Ultima SEO AI profile {'would be written to' if args.dry_run else 'written to'} "
+              f"{report['config']}")
+        for b in report["backups"]:
+            print(f"  Previous config kept: {b}")
+        for f in report["skills_archived"]:
+            print(f"  Old trained skill kept aside: {f}")
+        print("  Mail provider, SMTP/IMAP, limits, approval mode and footer were not changed.")
+        print("  Check persona.name / persona.email, then: harvey project status\n")
+        return
+
+    async def _run():
+        try:
+            from harvey.config import load_config
+            config = load_config()
+        except Exception as e:
+            config = None
+            print(f"\n  (config not readable: {e})")
+        state = StateManager(project=active_project(config) or "ultima_seo_ai")
+        await state.init_db()
+        if args.project_action == "neutralize":
+            r = await neutralize(state, config)
+            print(f"\n  Cancelled {r['outbox_cancelled']} queued email(s) and archived "
+                  f"{r['campaigns_archived']} campaign(s) of blocked projects. Nothing deleted.\n")
+            return
+        problem = config_problem(config) if config is not None else ""
+        active = active_project(config)
+        print("\n  Commercial project")
+        print("  " + "=" * 60)
+        print(f"  Only product allowed: {PROJECT_LABELS.get(active, active) if active else 'NONE (blocked config)'}")
+        if problem:
+            print(f"  ⚠ {problem}")
+        counts = await state.project_counts()
+        for table in ("companies", "prospects", "campaigns"):
+            row = ", ".join(f"{PROJECT_LABELS.get(k, k)}: {v}" for k, v in sorted(counts[table].items()))
+            print(f"  {table.capitalize():<10} {row or '—'}")
+        for project, statuses in sorted(counts["outbox"].items()):
+            row = ", ".join(f"{k} {v}" for k, v in sorted(statuses.items()))
+            print(f"  Outbox     {PROJECT_LABELS.get(project, project)}: {row}")
+        print()
+
+    asyncio.run(_run())
+
+
+def cmd_qualify(args):
+    """Qualify discovered companies for Ultima SEO AI (reads each homepage once)."""
+    from harvey.commercial import active_project, refuse_if_blocked
+    from harvey.config import load_config
+    from harvey.state import StateManager
+    from harvey.ultima.qualify import qualify_companies
+
+    async def _run():
+        config = load_config()
+        refusal = refuse_if_blocked(config, "qualify prospects")
+        if refusal:
+            print(f"\n  {refusal}\n")
+            sys.exit(2)
+        state = StateManager(project=active_project(config))
+        await state.init_db()
+        r = await qualify_companies(state, config, limit=args.limit, fetch=not args.offline)
+        print(f"\n  Assessed {r['assessed']} companies, {r['qualified']} qualified.\n")
+
+    asyncio.run(_run())
+
+
+def cmd_funnel(args):
+    """Ultima SEO AI funnel: discovered → qualified → sent → clicks → sign-ups → paid."""
+    from harvey.state import StateManager
+    from harvey.ultima import funnel
+
+    async def _run():
+        state = StateManager()
+        await state.init_db()
+        if args.import_csv:
+            n = await funnel.import_csv(state, args.import_csv)
+            print(f"\n  Imported {n} result row(s) from {args.import_csv}.")
+        report = await funnel.build(state)
+        if args.json:
+            import json
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            print("\n" + funnel.render(report) + "\n")
+
+    asyncio.run(_run())
+
+
 def main():
     from harvey.textio import utf8_stdio
     utf8_stdio()
@@ -1056,7 +1165,7 @@ def main():
                      help="Max records per query (default: 100)")
     sub.add_argument("--max-spend", type=float, default=1.0,
                      help="Hard cap in dollars (default: 1.00)")
-    sub.add_argument("--preset", default="", choices=["", "yc", "hiring", "accelerator", "funding"],
+    sub.add_argument("--preset", default="", choices=["", "yc", "hiring", "accelerator", "funding", "ultima"],
                      help="A built-in search instead of your ICP's industries "
                           "(each needs a search provider like tinyfish, serper or dataforseo_serp). "
                           "yc: startups whose own site says they're YC-backed; "
@@ -1107,6 +1216,27 @@ def main():
                      help="connect a key, 'other' if you use another warmup service, "
                           "or show the status (default)")
     sub.set_defaults(func=cmd_trulyinbox)
+
+    # harvey project
+    sub = subparsers.add_parser("project", help="Commercial lock: active product (Ultima SEO AI) and archives")
+    sub.add_argument("project_action", nargs="?", default="status",
+                     choices=["status", "neutralize", "activate"])
+    sub.add_argument("name", nargs="?", default="ultima_seo_ai")
+    sub.add_argument("--dry-run", action="store_true", help="activate: show, write nothing")
+    sub.set_defaults(func=cmd_project)
+
+    # harvey qualify
+    sub = subparsers.add_parser("qualify", help="Qualify discovered companies for Ultima SEO AI")
+    sub.add_argument("--limit", type=int, default=25)
+    sub.add_argument("--offline", action="store_true", help="Use stored descriptions only, no fetch")
+    sub.set_defaults(func=cmd_qualify)
+
+    # harvey funnel
+    sub = subparsers.add_parser("funnel", help="Ultima SEO AI results: sent, clicks, sign-ups, customers")
+    sub.add_argument("--import", dest="import_csv", default="",
+                     help="CSV: utm_campaign,utm_content,period,clicks,visits,signups,paid")
+    sub.add_argument("--json", action="store_true")
+    sub.set_defaults(func=cmd_funnel)
 
     # harvey usage
     sub = subparsers.add_parser("usage", help="Show brain usage and quota (Claude or Codex)")

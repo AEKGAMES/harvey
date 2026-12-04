@@ -31,6 +31,9 @@ class Company(BaseModel):
     # (hiring, funding, ...) as [{"type": ..., "detail": ..., "found_at": ...}]
     tech_stack: list[str] = Field(default_factory=list)
     signals: list[dict] = Field(default_factory=list)
+    # Which product this row was prospected/written for (harvey.commercial).
+    # "" = the active project; "legacy" = before the commercial lock (QRIBLY era).
+    project: str = ""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

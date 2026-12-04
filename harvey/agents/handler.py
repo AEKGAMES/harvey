@@ -17,6 +17,7 @@ from harvey.config import (
     DEFAULT_OPT_OUT_LINE, HarveyConfig, EnvConfig, compliance_of, legacy_sending_held,
     live_do_not_contact,
 )
+from harvey.commercial import row_allowed
 from harvey.gate import autopilot_review, do_not_contact_match, pre_send_check
 from harvey.humanize import humanize, humanizer_enabled
 from harvey.integrations.instantly import InstantlyClient
@@ -529,8 +530,14 @@ class Handler:
         # spend a model call drafting; they go to you instead (step 3).
         listed = do_not_contact_match(prospect.email or lead_email,
                                       live_do_not_contact(self.config))
+        # Commercial lock: a prospect from a blocked project (QRIBLY, or
+        # before the lock) gets no automatic answer. Opt-outs, bounces and
+        # stop-on-reply above still apply; the thread waits for you.
+        archived = not row_allowed(getattr(prospect, "project", ""), self.config)
+        if archived:
+            logger.info(f"Handler: {lead_email} belongs to an archived project; no auto-reply.")
         response = ""
-        if intent in AUTO_REPLY_INTENTS and not held and not listed:
+        if intent in AUTO_REPLY_INTENTS and not held and not listed and not archived:
             response = await self._generate_response(intent, reply_text, prospect, convo)
 
         # 2c. Store the conversation in one write.
